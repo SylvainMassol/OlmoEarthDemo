@@ -165,6 +165,9 @@
       <label for="basemap">Fond de plan</label>
       <select id="basemap">
         <option value="ortho">Ortho IGN (actuelle)</option>
+        <option value="ortho2020">BD ORTHO IGN 2020</option>
+        <option value="ortho2016">BD ORTHO IGN 2016</option>
+        <option value="ortho2010">BD ORTHO IGN 2010</option>
         <option value="plan">Plan IGN</option>
         <option value="s2a">Sentinel-2 (Année A)</option>
         <option value="s2b">Sentinel-2 (Année B)</option>
@@ -218,19 +221,59 @@
     const basemapOpacitySlider = document.getElementById("basemapOpacity");
     const getBasemapOpacity = () => basemapOpacitySlider.value / 100;
 
-    const orthoIGN = L.tileLayer(
-      "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0" +
-      "&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg" +
-      "&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
-      { maxZoom: 20, opacity: getBasemapOpacity(), attribution: "© IGN Géoplateforme" }
-    ).addTo(map);
+    const createIgnWmtsLayer = (
+      layerName,
+      {
+        format = "image/jpeg",
+        minZoom = 0,
+        maxZoom = 20,
+        maxNativeZoom,
+        attribution = "© IGN Géoplateforme"
+      } = {}
+    ) =>
+      L.tileLayer(
+        "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0" +
+        `&LAYER=${layerName}&STYLE=normal&FORMAT=${format}` +
+        "&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
+        {
+          minZoom,
+          maxZoom,
+          ...(maxNativeZoom !== undefined ? { maxNativeZoom } : {}),
+          opacity: getBasemapOpacity(),
+          attribution
+        }
+      );
 
-    const planIGN = L.tileLayer(
-      "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0" +
-      "&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&FORMAT=image/png" +
-      "&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
-      { maxZoom: 19, opacity: getBasemapOpacity(), attribution: "© IGN Géoplateforme" }
-    );
+    const staticBasemaps = {
+      ortho: createIgnWmtsLayer("ORTHOIMAGERY.ORTHOPHOTOS", {
+        maxZoom: 20,
+        maxNativeZoom: 19
+      }),
+      ortho2020: createIgnWmtsLayer("ORTHOIMAGERY.ORTHOPHOTOS2020", {
+        minZoom: 6,
+        maxZoom: 20,
+        maxNativeZoom: 19,
+        attribution: "© IGN Géoplateforme — BD ORTHO 2020"
+      }),
+      ortho2016: createIgnWmtsLayer("ORTHOIMAGERY.ORTHOPHOTOS2016", {
+        minZoom: 0,
+        maxZoom: 20,
+        maxNativeZoom: 18,
+        attribution: "© IGN Géoplateforme — BD ORTHO 2016"
+      }),
+      ortho2010: createIgnWmtsLayer("ORTHOIMAGERY.ORTHOPHOTOS2010", {
+        minZoom: 6,
+        maxZoom: 20,
+        maxNativeZoom: 18,
+        attribution: "© IGN Géoplateforme — BD ORTHO 2010"
+      }),
+      plan: createIgnWmtsLayer("GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2", {
+        format: "image/png",
+        maxZoom: 19
+      })
+    };
+
+    staticBasemaps.ortho.addTo(map);
 
     let activeSatelliteLayer = null;
     let overlayLayer = null;
@@ -248,17 +291,15 @@
       const mode = document.getElementById("basemap").value;
 
       // Nettoyage des couches de fond
-      map.removeLayer(orthoIGN);
-      map.removeLayer(planIGN);
+      Object.values(staticBasemaps).forEach((layer) => map.removeLayer(layer));
       if (activeSatelliteLayer) {
         map.removeLayer(activeSatelliteLayer);
         activeSatelliteLayer = null;
       }
 
-      if (mode === "ortho") {
-        orthoIGN.addTo(map);
-      } else if (mode === "plan") {
-        planIGN.addTo(map);
+      if (staticBasemaps[mode]) {
+        staticBasemaps[mode].setOpacity(getBasemapOpacity());
+        staticBasemaps[mode].addTo(map);
       } else {
         const year = mode === "s2a" ? selA.value : selB.value;
         const s2Url = `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-${year}_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg`;
@@ -277,8 +318,7 @@
       const v = basemapOpacitySlider.value;
       document.getElementById("basemapOpacityVal").textContent = `${v}%`;
       const op = v / 100;
-      orthoIGN.setOpacity(op);
-      planIGN.setOpacity(op);
+      Object.values(staticBasemaps).forEach((layer) => layer.setOpacity(op));
       if (activeSatelliteLayer) activeSatelliteLayer.setOpacity(op);
     });
 
