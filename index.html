@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OlmoEarth × IGN — Comparateur multi-millésimes</title>
+
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Proj4 pour conversion WGS84 <-> UTM 31N (EPSG:32631) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.11.0/proj4.js"></script>
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body, html { height: 100%; width: 100%; overflow: hidden; }
+    #map { height: 100%; width: 100%; z-index: 1; }
+
+    .panel {
+      position: absolute; top: 12px; left: 12px; z-index: 1000;
+      width: 320px; max-height: calc(100vh - 24px); overflow-y: auto;
+      background: rgba(255,255,255,0.96);
+      padding: 14px; border-radius: 10px;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.18);
+      font-size: 13px; color: #1f2937;
+    }
+    .panel h1 { font-size: 15px; margin-bottom: 10px; color: #111827; }
+    .field { margin-bottom: 10px; }
+    .field label { display: block; font-weight: 600; margin-bottom: 4px; font-size: 12px; }
+    .row { display: flex; gap: 8px; }
+    .row > * { flex: 1; }
+    input[type="text"], select {
+      width: 100%; padding: 6px 8px; border: 1px solid #d1d5db;
+      border-radius: 6px; font-size: 13px; background: #fff;
+    }
+    button {
+      width: 100%; padding: 8px 10px; border: none; border-radius: 6px;
+      background: #2563eb; color: #fff; font-weight: 600; cursor: pointer;
+      transition: background 0.15s;
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+    }
+    button:hover { background: #1d4ed8; }
+    button:disabled { background: #60a5fa; cursor: wait; }
+    .suggestions {
+      position: relative; background: #fff; border: 1px solid #e5e7eb;
+      border-radius: 6px; max-height: 150px; overflow-y: auto;
+      margin-top: 2px; display: none;
+    }
+    .suggestions div { padding: 6px 8px; cursor: pointer; border-bottom: 1px solid #f3f4f6; }
+    .suggestions div:hover { background: #eff6ff; }
+    .legend {
+      margin-top: 10px; padding-top: 8px; border-top: 1px solid #e5e7eb;
+      font-size: 11px; color: #4b5563;
+    }
+    .gradient-bar {
+      height: 10px; border-radius: 4px; margin: 4px 0;
+      background: linear-gradient(90deg, rgba(255,255,0,0.2), #f59e0b, #ef4444, #991b1b);
+    }
+    .legend-labels { display: flex; justify-content: space-between; }
+    #status { margin-top: 8px; font-size: 12px; color: #374151; min-height: 16px; line-height: 1.35; }
+    .range-header { display: flex; justify-content: space-between; }
+
+    /* Avertissements de zone */
+    .warning-box {
+      display: none; margin-top: 8px; padding: 8px 10px;
+      border-radius: 6px; font-size: 12px; line-height: 1.35;
+    }
+    .warning-box.warn {
+      display: block; background: #fffbeb;
+      border: 1px solid #f59e0b; color: #92400e;
+    }
+    .warning-box.error {
+      display: block; background: #fef2f2;
+      border: 1px solid #ef4444; color: #991b1b;
+    }
+
+    /* Animations de chargement Zarr */
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    @keyframes zarrSlide {
+      0%   { transform: translateX(-100%); }
+      100% { transform: translateX(250%); }
+    }
+    .spinner {
+      width: 14px; height: 14px; flex-shrink: 0;
+      border: 2px solid rgba(37, 99, 235, 0.25);
+      border-top-color: #2563eb;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+    }
+    .spinner-light {
+      border-color: rgba(255, 255, 255, 0.35);
+      border-top-color: #ffffff;
+    }
+    .progress-track {
+      display: none; width: 100%; height: 4px; margin-top: 6px;
+      background: #dbeafe; border-radius: 999px; overflow: hidden;
+    }
+    .progress-track.active { display: block; }
+    .progress-bar {
+      width: 40%; height: 100%; border-radius: 999px;
+      background: linear-gradient(90deg, #3b82f6, #1d4ed8);
+      animation: zarrSlide 1.15s ease-in-out infinite;
+    }
+
+    /* Bandeau animé sur la carte pendant le chargement Zarr */
+    #mapLoader {
+      position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+      z-index: 1000; display: none; flex-direction: column; gap: 6px;
+      min-width: 260px; max-width: calc(100vw - 380px);
+      background: rgba(255, 255, 255, 0.96);
+      padding: 10px 14px; border-radius: 10px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+      border: 1px solid #bfdbfe;
+      font-size: 13px; color: #1e3a8a; font-weight: 500;
+      pointer-events: none;
+    }
+    #mapLoader.visible { display: flex; }
+    .loader-row { display: flex; align-items: center; gap: 10px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="mapLoader" aria-live="polite">
+    <div class="loader-row">
+      <span class="spinner"></span>
+      <span id="mapLoaderText">Chargement des données Zarr...</span>
+    </div>
+    <div class="progress-track active" style="margin-top:0">
+      <div class="progress-bar"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h1>OlmoEarth × IGN</h1>
+
+    <div class="field">
+      <label for="commune">Commune</label>
+      <input type="text" id="commune" placeholder="Ex : Albi, Cagnac-les-Mines..." autocomplete="off" />
+      <div id="suggestions" class="suggestions"></div>
+    </div>
+
+    <div class="field row">
+      <div>
+        <label for="yearA">Année A</label>
+        <select id="yearA"></select>
+      </div>
+      <div>
+        <label for="yearB">Année B</label>
+        <select id="yearB"></select>
+      </div>
+    </div>
+
+    <div class="field">
+      <button id="btnCompare">
+        <span id="btnSpinner" class="spinner spinner-light" style="display:none"></span>
+        <span id="btnLabel">Calculer la différence</span>
+      </button>
+    </div>
+
+    <div class="field">
+      <label for="basemap">Fond de plan</label>
+      <select id="basemap">
+        <option value="ortho">Ortho IGN (actuelle)</option>
+        <option value="plan">Plan IGN</option>
+        <option value="s2a">Sentinel-2 (Année A)</option>
+        <option value="s2b">Sentinel-2 (Année B)</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <div class="range-header">
+        <label for="basemapOpacity">Opacité fond carto</label>
+        <span id="basemapOpacityVal">75%</span>
+      </div>
+      <input type="range" id="basemapOpacity" min="0" max="100" value="75" style="width:100%" />
+    </div>
+
+    <div class="field">
+      <div class="range-header">
+        <label for="opacity">Opacité couche</label>
+        <span id="opacityVal">80%</span>
+      </div>
+      <input type="range" id="opacity" min="0" max="100" value="80" style="width:100%" />
+    </div>
+
+    <div class="field">
+      <div class="range-header">
+        <label for="threshold">Seuil de changement</label>
+        <span id="thresholdVal">0.15</span>
+      </div>
+      <input type="range" id="threshold" min="0" max="0.8" step="0.01" value="0.15" style="width:100%" />
+    </div>
+
+    <div id="zoneWarning" class="warning-box" role="alert"></div>
+
+    <div id="loadingTrack" class="progress-track">
+      <div class="progress-bar"></div>
+    </div>
+
+    <div id="status">Prêt. Zoomez sur une zone (&le; 10 km de côté) puis lancez le calcul.</div>
+
+    <div class="legend">
+      <strong>Intensité du changement (1 − similarité cosinus)</strong>
+      <div class="gradient-bar"></div>
+      <div class="legend-labels"><span>Faible</span><span>Fort</span></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as zarr from "https://cdn.jsdelivr.net/npm/zarrita@0.4/+esm";
+
+    // --- 1. Initialisation carte & fonds IGN (Géoplateforme) / Sentinel-2 ---
+    const map = L.map("map", { center: [43.928, 2.148], zoom: 13 }); // Albi par défaut
+    const basemapOpacitySlider = document.getElementById("basemapOpacity");
+    const getBasemapOpacity = () => basemapOpacitySlider.value / 100;
+
+    const orthoIGN = L.tileLayer(
+      "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0" +
+      "&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg" +
+      "&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
+      { maxZoom: 20, opacity: getBasemapOpacity(), attribution: "© IGN Géoplateforme" }
+    ).addTo(map);
+
+    const planIGN = L.tileLayer(
+      "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0" +
+      "&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&FORMAT=image/png" +
+      "&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
+      { maxZoom: 19, opacity: getBasemapOpacity(), attribution: "© IGN Géoplateforme" }
+    );
+
+    let activeSatelliteLayer = null;
+    let overlayLayer = null;
+
+    // --- 2. Remplissage des sélecteurs 2017–2025 ---
+    const YEARS = [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025];
+    const selA = document.getElementById("yearA");
+    const selB = document.getElementById("yearB");
+    YEARS.forEach((y) => {
+      selA.add(new Option(y, y, false, y === 2018));
+      selB.add(new Option(y, y, false, y === 2025));
+    });
+
+    function updateBasemap() {
+      const mode = document.getElementById("basemap").value;
+
+      // Nettoyage des couches de fond
+      map.removeLayer(orthoIGN);
+      map.removeLayer(planIGN);
+      if (activeSatelliteLayer) {
+        map.removeLayer(activeSatelliteLayer);
+        activeSatelliteLayer = null;
+      }
+
+      if (mode === "ortho") {
+        orthoIGN.addTo(map);
+      } else if (mode === "plan") {
+        planIGN.addTo(map);
+      } else {
+        const year = mode === "s2a" ? selA.value : selB.value;
+        const s2Url = `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-${year}_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg`;
+        activeSatelliteLayer = L.tileLayer(s2Url, {
+          maxZoom: 18,
+          opacity: getBasemapOpacity(),
+          attribution: `© EOX / Sentinel-2 cloudless ${year}`
+        }).addTo(map);
+      }
+
+      // S'assure que la couche de différence reste au-dessus
+      if (overlayLayer) overlayLayer.bringToFront();
+    }
+
+    basemapOpacitySlider.addEventListener("input", () => {
+      const v = basemapOpacitySlider.value;
+      document.getElementById("basemapOpacityVal").textContent = `${v}%`;
+      const op = v / 100;
+      orthoIGN.setOpacity(op);
+      planIGN.setOpacity(op);
+      if (activeSatelliteLayer) activeSatelliteLayer.setOpacity(op);
+    });
+
+    document.getElementById("basemap").addEventListener("change", updateBasemap);
+    selA.addEventListener("change", () => {
+      if (document.getElementById("basemap").value === "s2a") updateBasemap();
+    });
+    selB.addEventListener("change", () => {
+      if (document.getElementById("basemap").value === "s2b") updateBasemap();
+    });
+
+    // --- 3. Autocomplétion communes (geo.api.gouv.fr) ---
+    const inputCommune = document.getElementById("commune");
+    const boxSug = document.getElementById("suggestions");
+    let debounceTimer;
+
+    inputCommune.addEventListener("input", () => {
+      clearTimeout(debounceTimer);
+      const q = inputCommune.value.trim();
+      if (q.length < 2) { boxSug.style.display = "none"; return; }
+
+      debounceTimer = setTimeout(async () => {
+        const res = await fetch(
+          `https://geo.api.gouv.fr/communes?nom=${encodeURIComponent(q)}&fields=nom,centre,codesPostaux&boost=population&limit=6`
+        );
+        const data = await res.json();
+        boxSug.innerHTML = "";
+        if (!data.length) { boxSug.style.display = "none"; return; }
+
+        data.forEach((c) => {
+          const div = document.createElement("div");
+          const cp = c.codesPostaux?.[0] ? ` (${c.codesPostaux[0]})` : "";
+          div.textContent = c.nom + cp;
+          div.onclick = () => {
+            const [lon, lat] = c.centre.coordinates;
+            map.setView([lat, lon], 14);
+            inputCommune.value = c.nom;
+            boxSug.style.display = "none";
+          };
+          boxSug.appendChild(div);
+        });
+        boxSug.style.display = "block";
+      }, 220);
+    });
+
+    // --- 4. Projection UTM 31N ---
+    proj4.defs("EPSG:32631", "+proj=utm +zone=31 +datum=WGS84 +units=m +no_defs");
+
+    const ZARR_URL = "https://data.source.coop/olmoearth/olmoearth-v1-3-embeddings/embeddings.zarr/utm31";
+    const MAX_ZONE_M = 10000; // 10 km de côté maximum
+    const statusEl = document.getElementById("status");
+    const zoneWarningEl = document.getElementById("zoneWarning");
+    const loadingTrackEl = document.getElementById("loadingTrack");
+    const mapLoaderEl = document.getElementById("mapLoader");
+    const mapLoaderTextEl = document.getElementById("mapLoaderText");
+    const btn = document.getElementById("btnCompare");
+    const btnSpinner = document.getElementById("btnSpinner");
+    const btnLabel = document.getElementById("btnLabel");
+    const opacitySlider = document.getElementById("opacity");
+    const thresholdSlider = document.getElementById("threshold");
+
+    let lastDiffData = null; // { width, height, diff, bounds }
+    let zarrCache = null;    // { embArr, xData, yData, xMin, xMax, yMin, yMax }
+    let zonePreviewLayer = null;
+
+    function fmtKm(meters) {
+      return (meters / 1000).toFixed(1).replace(".", ",");
+    }
+
+    function setLoading(isLoading, message = "") {
+      btn.disabled = isLoading;
+      btnSpinner.style.display = isLoading ? "inline-block" : "none";
+      btnLabel.textContent = isLoading ? "Chargement Zarr..." : "Calculer la différence";
+      loadingTrackEl.classList.toggle("active", isLoading);
+      mapLoaderEl.classList.toggle("visible", isLoading);
+      if (message) {
+        statusEl.textContent = message;
+        mapLoaderTextEl.textContent = message;
+      }
+    }
+
+    function setZoneWarning(level, message = "") {
+      zoneWarningEl.className = "warning-box";
+      if (!level || !message) {
+        zoneWarningEl.textContent = "";
+        return;
+      }
+      zoneWarningEl.classList.add(level);
+      zoneWarningEl.textContent = message;
+    }
+
+    function getTargetZone() {
+      const b = map.getBounds();
+      const c = map.getCenter();
+      const lngSpan = b.getEast() - b.getWest();
+      const latSpan = b.getNorth() - b.getSouth();
+
+      const viewWidthM = lngSpan >= 180
+        ? 20000000
+        : map.distance([c.lat, b.getWest()], [c.lat, b.getEast()]);
+      const viewHeightM = latSpan >= 170
+        ? 20000000
+        : map.distance([b.getSouth(), c.lng], [b.getNorth(), c.lng]);
+
+      const clampedWidthM = Math.min(viewWidthM, MAX_ZONE_M);
+      const clampedHeightM = Math.min(viewHeightM, MAX_ZONE_M);
+      const exceedsMaxSize = viewWidthM > MAX_ZONE_M || viewHeightM > MAX_ZONE_M;
+
+      const canProjectUTM31 = c.lat >= -80 && c.lat <= 84 && c.lng >= -6 && c.lng <= 12;
+      let cx = null, cy = null, reqXMin = null, reqXMax = null, reqYMin = null, reqYMax = null;
+
+      if (canProjectUTM31) {
+        [cx, cy] = proj4("EPSG:4326", "EPSG:32631", [c.lng, c.lat]);
+        reqXMin = cx - clampedWidthM / 2;
+        reqXMax = cx + clampedWidthM / 2;
+        reqYMin = cy - clampedHeightM / 2;
+        reqYMax = cy + clampedHeightM / 2;
+      }
+
+      return {
+        center: c,
+        viewWidthM,
+        viewHeightM,
+        clampedWidthM,
+        clampedHeightM,
+        exceedsMaxSize,
+        canProjectUTM31,
+        reqXMin,
+        reqXMax,
+        reqYMin,
+        reqYMax
+      };
+    }
+
+    function updateZonePreviewAndWarning() {
+      if (zonePreviewLayer) {
+        map.removeLayer(zonePreviewLayer);
+        zonePreviewLayer = null;
+      }
+
+      const z = getTargetZone();
+      const warnings = [];
+      let isOutside = false;
+
+      if (!z.canProjectUTM31) {
+        isOutside = true;
+      } else if (zarrCache) {
+        const effXMin = Math.max(z.reqXMin, zarrCache.xMin);
+        const effXMax = Math.min(z.reqXMax, zarrCache.xMax);
+        const effYMin = Math.max(z.reqYMin, zarrCache.yMin);
+        const effYMax = Math.min(z.reqYMax, zarrCache.yMax);
+
+        if (effXMin >= effXMax || effYMin >= effYMax) {
+          isOutside = true;
+        } else if (
+          effXMin > z.reqXMin || effXMax < z.reqXMax ||
+          effYMin > z.reqYMin || effYMax < z.reqYMax
+        ) {
+          warnings.push(
+            `Dépassement partiel de l'emprise Zarr (UTM 31N) : seule la portion couverte (${fmtKm(effXMax - effXMin)} × ${fmtKm(effYMax - effYMin)} km) sera calculée.`
+          );
+        }
+      } else if (z.center.lng < 0 || z.center.lng > 6) {
+        warnings.push(
+          "Position en dehors du fuseau UTM 31N (0°E à 6°E) : cette zone risque de dépasser l'emprise des données OlmoEarth chargées."
+        );
+      }
+
+      if (isOutside) {
+        setZoneWarning(
+          "error",
+          "⛔ Hors zone possible : la position actuelle dépasse entièrement la couverture des données Zarr (fuseau UTM 31N, 0°E à 6°E). Déplacez la carte dans la zone couverte."
+        );
+        return;
+      }
+
+      if (z.exceedsMaxSize) {
+        warnings.unshift(
+          `⚠️ Dépassement de la zone maximale (10 × 10 km) : la vue actuelle mesure ${fmtKm(z.viewWidthM)} × ${fmtKm(z.viewHeightM)} km. Le calcul sera limité au cadre central de ${fmtKm(z.clampedWidthM)} × ${fmtKm(z.clampedHeightM)} km (ou zoomez davantage).`
+        );
+
+        const [w, s] = proj4("EPSG:32631", "EPSG:4326", [z.reqXMin, z.reqYMin]);
+        const [e, n] = proj4("EPSG:32631", "EPSG:4326", [z.reqXMax, z.reqYMax]);
+        zonePreviewLayer = L.rectangle([[s, w], [n, e]], {
+          color: "#d97706",
+          weight: 2,
+          dashArray: "6 4",
+          fillColor: "#f59e0b",
+          fillOpacity: 0.06,
+          interactive: false
+        }).addTo(map);
+      }
+
+      if (warnings.length) {
+        setZoneWarning("warn", warnings.join(" "));
+      } else {
+        setZoneWarning(null);
+      }
+    }
+
+    map.on("moveend zoomend", updateZonePreviewAndWarning);
+    map.whenReady(updateZonePreviewAndWarning);
+
+    opacitySlider.addEventListener("input", () => {
+      const v = opacitySlider.value;
+      document.getElementById("opacityVal").textContent = `${v}%`;
+      if (overlayLayer) overlayLayer.setOpacity(v / 100);
+    });
+
+    thresholdSlider.addEventListener("input", () => {
+      const t = parseFloat(thresholdSlider.value);
+      document.getElementById("thresholdVal").textContent = t.toFixed(2);
+      if (lastDiffData) renderDiffCanvas(lastDiffData, t);
+    });
+
+    // Déquantification simple (-127..127 -> -1..1) + rendu coloré
+    function renderDiffCanvas({ width, height, diff, bounds }, threshold) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      const img = ctx.createImageData(width, height);
+
+      for (let i = 0; i < diff.length; i++) {
+        const d = diff[i]; // 0 = identique, 1+ = fort changement
+        const p = i * 4;
+        if (d < threshold) {
+          img.data[p + 3] = 0; // transparent
+          continue;
+        }
+        // Normalisation visuelle entre threshold et 0.65
+        const t = Math.min(1, Math.max(0, (d - threshold) / (0.65 - threshold)));
+        // Dégradé jaune -> orange -> rouge foncé
+        img.data[p]     = Math.round(255 - 80 * Math.max(0, t - 0.5) * 2);
+        img.data[p + 1] = Math.round(210 * (1 - t));
+        img.data[p + 2] = 0;
+        img.data[p + 3] = Math.round(130 + 125 * t);
+      }
+
+      ctx.putImageData(img, 0, 0);
+      const dataUrl = canvas.toDataURL();
+
+      if (overlayLayer) map.removeLayer(overlayLayer);
+      overlayLayer = L.imageOverlay(dataUrl, bounds, {
+        opacity: opacitySlider.value / 100,
+        interactive: false
+      }).addTo(map);
+    }
+
+    // --- 5. Requête Zarr v3 & calcul similarité cosinus ---
+    btn.addEventListener("click", async () => {
+      const yearA = parseInt(selA.value, 10);
+      const yearB = parseInt(selB.value, 10);
+      if (yearA === yearB) {
+        statusEl.textContent = "Sélectionnez deux années différentes.";
+        return;
+      }
+
+      const zone = getTargetZone();
+      if (!zone.canProjectUTM31) {
+        setZoneWarning(
+          "error",
+          "⛔ Hors zone possible : la carte est trop éloignée du fuseau UTM 31N (0°E à 6°E). Déplacez la vue dans la zone couverte."
+        );
+        statusEl.textContent = "Calcul annulé : zone hors couverture UTM 31N.";
+        return;
+      }
+
+      setLoading(true, "Ouverture du store Zarr OlmoEarth...");
+
+      try {
+        if (!zarrCache) {
+          const store = new zarr.FetchStore(ZARR_URL);
+          const root = zarr.root(store);
+
+          const [embArr, xArr, yArr] = await Promise.all([
+            zarr.open.v3(root.resolve("embeddings"), { kind: "array" }),
+            zarr.open.v3(root.resolve("x"), { kind: "array" }),
+            zarr.open.v3(root.resolve("y"), { kind: "array" })
+          ]);
+
+          setLoading(true, "Lecture de l'emprise spatiale Zarr (UTM 31N)...");
+          const [xRes, yRes] = await Promise.all([zarr.get(xArr), zarr.get(yArr)]);
+          const xData = xRes.data;
+          const yData = yRes.data;
+
+          zarrCache = {
+            embArr,
+            xData,
+            yData,
+            xMin: xData[0],
+            xMax: xData[xData.length - 1],
+            yMax: yData[0],
+            yMin: yData[yData.length - 1]
+          };
+        }
+
+        const { embArr, xData, yData, xMin, xMax, yMin, yMax } = zarrCache;
+
+        // Vérification de l'intersection avec l'emprise réelle du dataset Zarr
+        const effXMin = Math.max(zone.reqXMin, xMin);
+        const effXMax = Math.min(zone.reqXMax, xMax);
+        const effYMin = Math.max(zone.reqYMin, yMin);
+        const effYMax = Math.min(zone.reqYMax, yMax);
+
+        if (effXMin >= effXMax || effYMin >= effYMax) {
+          setZoneWarning(
+            "error",
+            "⛔ Hors zone possible : cette zone dépasse entièrement la couverture disponible dans le store Zarr (UTM 31N, 0°E à 6°E). Déplacez la carte dans la zone couverte."
+          );
+          statusEl.textContent = "Calcul annulé : emprise hors données Zarr disponibles.";
+          return;
+        }
+
+        // Recherche des indices min/max dans les axes x (croissant) et y (décroissant)
+        const findIdx = (arr, val, desc = false) => {
+          let lo = 0, hi = arr.length - 1;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            const cond = desc ? arr[mid] > val : arr[mid] < val;
+            if (cond) lo = mid + 1; else hi = mid;
+          }
+          return lo;
+        };
+
+        const x0 = findIdx(xData, effXMin, false);
+        const x1 = findIdx(xData, effXMax, false);
+        const y0 = findIdx(yData, effYMax, true);
+        const y1 = findIdx(yData, effYMin, true);
+
+        if (x1 <= x0 || y1 <= y0) {
+          setZoneWarning(
+            "warn",
+            "⚠️ Zone trop petite (inférieure à 1 pixel de 10 m). Dézoomez légèrement."
+          );
+          statusEl.textContent = "Calcul annulé : emprise trop petite.";
+          return;
+        }
+
+        // Met à jour l'avertissement explicite avec l'emprise Zarr réelle
+        updateZonePreviewAndWarning();
+
+        const effWKm = fmtKm(effXMax - effXMin);
+        const effHKm = fmtKm(effYMax - effYMin);
+
+        const idxA = yearA - 2017;
+        const idxB = yearB - 2017;
+
+        setLoading(true, `Téléchargement Zarr ${yearA} et ${yearB} (${effWKm} × ${effHKm} km)...`);
+
+        // Lecture des 64 premières bandes (Matryoshka = 2x plus rapide)
+        const [sliceA, sliceB] = await Promise.all([
+          zarr.get(embArr, [idxA, zarr.slice(0, 64), zarr.slice(y0, y1), zarr.slice(x0, x1)]),
+          zarr.get(embArr, [idxB, zarr.slice(0, 64), zarr.slice(y0, y1), zarr.slice(x0, x1)])
+        ]);
+
+        const bands = 64;
+        const height = y1 - y0;
+        const width = x1 - x0;
+        const nPx = width * height;
+        const diff = new Float32Array(nPx);
+
+        setLoading(true, "Calcul de la similarité cosinus (0%)...");
+
+        // Découpage par lots pour garder l'animation fluide sur 10 × 10 km
+        const CHUNK_PX = 100000;
+        for (let start = 0; start < nPx; start += CHUNK_PX) {
+          const end = Math.min(nPx, start + CHUNK_PX);
+          for (let i = start; i < end; i++) {
+            let dot = 0, normA = 0, normB = 0;
+            for (let b = 0; b < bands; b++) {
+              const offset = b * nPx + i;
+              const va = sliceA.data[offset];
+              const vb = sliceB.data[offset];
+              dot += va * vb;
+              normA += va * va;
+              normB += vb * vb;
+            }
+            if (normA === 0 || normB === 0) {
+              diff[i] = 0;
+            } else {
+              const cosSim = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+              diff[i] = Math.max(0, 1 - cosSim);
+            }
+          }
+          const pct = Math.round((end / nPx) * 100);
+          setLoading(true, `Calcul de la similarité cosinus (${pct}%)...`);
+          await new Promise((r) => setTimeout(r, 0));
+        }
+
+        // Conversion de l'emprise UTM -> WGS84 pour Leaflet
+        const [west, south] = proj4("EPSG:32631", "EPSG:4326", [xData[x0], yData[y1]]);
+        const [east, north] = proj4("EPSG:32631", "EPSG:4326", [xData[x1], yData[y0]]);
+        const bounds = [[south, west], [north, east]];
+
+        lastDiffData = { width, height, diff, bounds };
+        renderDiffCanvas(lastDiffData, parseFloat(thresholdSlider.value));
+        statusEl.textContent = `Terminé (${yearA} vs ${yearB} — ${effWKm} × ${effHKm} km, ${width}×${height} px).`;
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = `Erreur : ${err.message}`;
+      } finally {
+        setLoading(false);
+      }
+    });
+  </script>
+</body>
+</html>
